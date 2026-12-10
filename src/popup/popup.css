@@ -15,3 +15,27 @@ p {
   color: #666;
   font-size: 13px;
 }
+
+dl {
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+
+dt {
+  color: #666;
+}
+
+dd {
+  margin: 0 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+#message {
+  margin-top: 12px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}

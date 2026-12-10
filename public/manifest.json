@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "YouTube Sponsor Skipper",
   "version": "0.1.0",
-  "description": "Uses AI to detect and skip embedded sponsorship segments in YouTube videos.",
+  "description": "Skip in video ads automatically",
   "action": {
     "default_popup": "src/popup/popup.html"
   },

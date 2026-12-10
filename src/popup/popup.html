@@ -9,6 +9,19 @@
   <body>
     <h1 id="name"></h1>
     <p id="version"></p>
+
+    <p id="message" hidden></p>
+    <dl id="video" hidden>
+      <dt>Video ID</dt>
+      <dd id="video-id"></dd>
+      <dt>Time</dt>
+      <dd id="time"></dd>
+    </dl>
+
+    <div class="actions">
+      <button id="refresh" type="button">Refresh</button>
+      <button id="skip" type="button">Skip +30s</button>
+    </div>
     <script type="module" src="./popup.ts"></script>
   </body>
 </html>
