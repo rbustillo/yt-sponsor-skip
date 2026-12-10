@@ -21,3 +21,5 @@ The extension is not intended to block advertisements served by YouTube itself.
 - Do not implement features outside the current development phase.
 
 For now, only create a README.md documenting the project objectives, technical architecture, constraints, and development milestones. Do not implement the extension yet.
+
+Keep the popup functional and minimal during development. Treat it as a temporary debugging interface. Maintain separation between application logic and UI components so that the interface can be redesigned later without modifying core functionality. Do not spend time on visual styling, animations, branding, or UI libraries at this stage.
