@@ -4,9 +4,16 @@
 export type ContentRequest =
   | { type: "GET_VIDEO_STATE" }
   | { type: "SEEK_FORWARD"; seconds: number }
-  /** Returns the current transcript state, waiting for an extraction already in flight.
-   *  With `retry`, starts a fresh extraction unless one is already running. */
-  | { type: "GET_TRANSCRIPT"; retry?: boolean };
+  /** Side-effect-free snapshot of the transcript state. */
+  | { type: "GET_TRANSCRIPT" }
+  /** Manual extraction or retry. Joins an extraction already in flight. Replies at once
+   *  with the resulting state (usually "loading"); the outcome arrives as a notification. */
+  | { type: "EXTRACT_TRANSCRIPT" };
+
+/** Sent by the content script to the popup, if open, whenever the transcript state
+ *  changes. Carries no data: the popup fetches a snapshot, so large transcripts are not
+ *  broadcast on every change. */
+export type PopupNotification = { type: "TRANSCRIPT_CHANGED" };
 
 export interface VideoState {
   videoId: string;
@@ -27,11 +34,28 @@ export interface Transcript {
   segments: TranscriptSegment[];
 }
 
-/** idle: nothing attempted yet, cancelled, or deferred (see `message`). */
-export type TranscriptStatus = "idle" | "loading" | "success" | "unavailable" | "error";
+/**
+ * idle: nothing attempted yet, or between pages. deferred: another panel is open and
+ * extraction resumes when it closes. unsupported: active livestream.
+ */
+export type TranscriptStatus =
+  | "idle"
+  | "loading"
+  | "success"
+  | "unavailable"
+  | "unsupported"
+  | "deferred"
+  | "error";
 
 export interface TranscriptState {
-  videoId: string;
+  /** Identifies this content-script instance; generations restart when the page reloads. */
+  session: string;
+  /** Navigation generation the state belongs to. */
+  generation: number;
+  /** Orders states within a session, so a late reply cannot overwrite a newer one. */
+  revision: number;
+  /** null while navigating, or off a video page. */
+  videoId: string | null;
   status: TranscriptStatus;
   transcript?: Transcript;
   elapsedMs?: number;

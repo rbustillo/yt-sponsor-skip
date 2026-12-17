@@ -1,5 +1,5 @@
 import type { Transcript, TranscriptSegment } from "../messages";
-import { getVideoId } from "./video";
+import { getVideoId, isLiveStream } from "./video";
 
 // YouTube lazy-loads transcripts: a fresh video has none in the DOM until the transcript
 // panel is opened. We open it programmatically while hiding it with temporary CSS, read
@@ -7,6 +7,7 @@ import { getVideoId } from "./video";
 // interface, so every YouTube-specific string lives here.
 
 const SELECTORS = {
+  watchContainer: "ytd-watch-flexy",
   openButton: "ytd-video-description-transcript-section-renderer #primary-button button",
   panel: "ytd-engagement-panel-section-list-renderer:has(transcript-segment-view-model)",
   anyPanel: "ytd-engagement-panel-section-list-renderer",
@@ -16,21 +17,28 @@ const SELECTORS = {
   text: 'span[role="text"]',
 } as const;
 
+const WATCH_VIDEO_ID_ATTRIBUTE = "video-id";
 const VISIBILITY_ATTRIBUTE = "visibility";
 const EXPANDED = "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED";
 const HIDDEN = "ENGAGEMENT_PANEL_VISIBILITY_HIDDEN";
 
-// Verified on a cold load: hides the loading spinner (which appears before any segment
-// exists) and the transcript panel, without touching other engagement panels.
+// The panels that can show a transcript or its loading spinner: the unnamed panel, the
+// named modern transcript panel, the sync-scroll panel, and any panel holding segments.
+// Used both to hide them and to decide that an expanded panel is the one we opened.
+const TRANSCRIPT_PANEL_SELECTORS = [
+  `${SELECTORS.anyPanel}:not([target-id])`,
+  `${SELECTORS.anyPanel}[target-id="PAmodern_transcript_view"]`,
+  `${SELECTORS.anyPanel}[is-sync-scroll-panel]`,
+  SELECTORS.panel,
+].join(",\n");
+
 const HIDE_PANEL_CSS = `
-ytd-engagement-panel-section-list-renderer:not([target-id]),
-ytd-engagement-panel-section-list-renderer[is-sync-scroll-panel],
-ytd-engagement-panel-section-list-renderer:has(transcript-segment-view-model) {
+${TRANSCRIPT_PANEL_SELECTORS} {
   display: none !important;
 }`;
 
 export interface TranscriptConfig {
-  /** How long the transcript button may take to appear before we call it unavailable. */
+  /** How long the destination page and its transcript button may take to become ready. */
   buttonTimeoutMs: number;
   /** How long segments may take to appear and settle after opening the panel. */
   segmentsTimeoutMs: number;
@@ -38,6 +46,8 @@ export interface TranscriptConfig {
   stabilityMs: number;
   /** How long the panel may take to report hidden after we ask it to close. */
   closeTimeoutMs: number;
+  /** How long a deferred extraction waits for the blocking panel to close. */
+  deferredTimeoutMs: number;
 }
 
 export const DEFAULT_CONFIG: TranscriptConfig = {
@@ -45,11 +55,13 @@ export const DEFAULT_CONFIG: TranscriptConfig = {
   segmentsTimeoutMs: 10000,
   stabilityMs: 150,
   closeTimeoutMs: 3000,
+  deferredTimeoutMs: 10 * 60 * 1000,
 };
 
 export type TranscriptErrorCode =
   | "NOT_WATCH_PAGE"
-  | "UNAVAILABLE" // no transcript button appeared (no transcript, or unsupported layout)
+  | "UNAVAILABLE" // no owned transcript button appeared (no transcript, or unsupported layout)
+  | "LIVE_STREAM" // active livestreams are unsupported
   | "EMPTY" // transcript present but contains no usable segments
   | "MALFORMED"
   | "TIMEOUT"
@@ -90,12 +102,12 @@ export interface ParsedSegments {
   skipped: number;
 }
 
-/** Reads segment elements in document order. Text is kept exactly as displayed (trimmed). */
-export function parseSegments(root: ParentNode): ParsedSegments {
+/** Reads segment elements in the order given. Text is kept as displayed (trimmed). */
+export function parseRows(rows: Iterable<Element>): ParsedSegments {
   const segments: TranscriptSegment[] = [];
   let skipped = 0;
 
-  for (const el of root.querySelectorAll(SELECTORS.segment)) {
+  for (const el of rows) {
     const start = parseTimestamp(el.querySelector(SELECTORS.timestamp)?.textContent ?? "");
     const text = Array.from(el.querySelectorAll(SELECTORS.text), (t) => t.textContent ?? "")
       .join(" ")
@@ -109,24 +121,139 @@ export function parseSegments(root: ParentNode): ParsedSegments {
   return { segments, skipped };
 }
 
+export function parseSegments(root: ParentNode): ParsedSegments {
+  return parseRows(root.querySelectorAll(SELECTORS.segment));
+}
+
+// ---- Navigation generations ----------------------------------------------------------
+//
+// After the URL changes YouTube keeps the previous video's transcript DOM mounted until
+// it swaps in the destination's, and the URL and player ID both change before that swap.
+// So neither identifies who owns a transcript node. Instead every navigation gets a
+// generation. At its start we snapshot the transcript nodes that exist (all of them
+// belong to the page being left) and treat those as stale for the whole generation. A
+// node is the destination's only if it was created after that snapshot, inside a watch
+// container whose own video ID, when it has one, matches the URL. Everything async checks
+// its generation before acting or publishing, which also covers A -> B -> A.
+
+interface Navigation {
+  generation: number;
+  /** The video this generation was bound to, set once the destination page is known. */
+  videoId: string | null;
+  controller: AbortController;
+  /** Nodes known to belong to an earlier page or to an abandoned extraction. */
+  stale: WeakSet<Element>;
+  inflight?: Promise<TranscriptExtraction>;
+}
+
+let navigation: Navigation = {
+  generation: 1,
+  videoId: null,
+  controller: new AbortController(),
+  stale: new WeakSet(),
+};
+let tail: Promise<unknown> = Promise.resolve();
+
+export function currentGeneration(): number {
+  return navigation.generation;
+}
+
+/** Call at `yt-navigate-start`: cancels the previous generation's work and marks the
+ *  transcript nodes currently in the DOM as belonging to the page being left. */
+export function beginNavigation(): number {
+  navigation.controller.abort();
+  const stale = new WeakSet<Element>();
+  for (const el of document.querySelectorAll(`${SELECTORS.openButton}, ${SELECTORS.segment}`)) {
+    stale.add(el);
+  }
+  navigation = {
+    generation: navigation.generation + 1,
+    videoId: null,
+    controller: new AbortController(),
+    stale,
+  };
+  return navigation.generation;
+}
+
+/** Call at `yt-navigate-finish`. Binds the generation to the current video, and starts a
+ *  new generation if the video changed without a start event. Returns true in that case. */
+export function syncNavigation(): boolean {
+  const videoId = getVideoId();
+  if (navigation.videoId !== null && navigation.videoId !== videoId) {
+    beginNavigation();
+    navigation.videoId = videoId;
+    return true;
+  }
+  navigation.videoId ??= videoId;
+  return false;
+}
+
 // ---- DOM helpers ---------------------------------------------------------------------
 
 interface Context {
+  generation: number;
   videoId: string;
   signal: AbortSignal;
+  stale: WeakSet<Element>;
 }
 
-function assertCurrent({ videoId, signal }: Context): void {
-  if (signal.aborted) throw new TranscriptError("CANCELLED", "Extraction was cancelled.");
-  if (getVideoId() !== videoId) {
+function assertCurrent(ctx: Context): void {
+  if (ctx.signal.aborted || ctx.generation !== navigation.generation) {
+    throw new TranscriptError("CANCELLED", "Extraction was cancelled by navigation.");
+  }
+  if (getVideoId() !== ctx.videoId) {
     throw new TranscriptError("NAVIGATED", "The video changed during extraction.");
   }
 }
 
-const findPanel = () => document.querySelector(SELECTORS.panel);
-const segmentCount = () => document.querySelectorAll(SELECTORS.segment).length;
 const isExpanded = (el: Element) => el.getAttribute(VISIBILITY_ATTRIBUTE) === EXPANDED;
 const isHidden = (el: Element) => el.getAttribute(VISIBILITY_ATTRIBUTE) === HIDDEN;
+
+function isStale(ctx: Context, el: Element): boolean {
+  if (ctx.stale.has(el)) return true;
+  const panel = el.closest(SELECTORS.anyPanel);
+  return panel !== null && ctx.stale.has(panel);
+}
+
+/** The destination's watch container exists and, if it reports a video ID, agrees. */
+function watchContainerReady(ctx: Context): boolean {
+  const container = document.querySelector(SELECTORS.watchContainer);
+  if (!container) return false;
+  const id = container.getAttribute(WATCH_VIDEO_ID_ATTRIBUTE);
+  return id === null || id === ctx.videoId;
+}
+
+function ownedButton(ctx: Context): HTMLElement | null {
+  for (const button of document.querySelectorAll<HTMLElement>(SELECTORS.openButton)) {
+    if (!isStale(ctx, button)) return button;
+  }
+  return null;
+}
+
+interface FoundRows {
+  panel: Element;
+  rows: Element[];
+}
+
+function ownedRowsIn(ctx: Context, panel: Element): FoundRows | null {
+  const rows = Array.from(panel.querySelectorAll(SELECTORS.segment)).filter(
+    (row) => !isStale(ctx, row),
+  );
+  return rows.length > 0 ? { panel, rows } : null;
+}
+
+/** Rows that appeared after the navigation snapshot, in any non-stale transcript panel. */
+function ownedRowsAnywhere(ctx: Context): FoundRows | null {
+  for (const panel of document.querySelectorAll(SELECTORS.panel)) {
+    if (isStale(ctx, panel)) continue;
+    const found = ownedRowsIn(ctx, panel);
+    if (found) return found;
+  }
+  return null;
+}
+
+const expandedPanels = () =>
+  Array.from(document.querySelectorAll(SELECTORS.anyPanel)).filter(isExpanded);
 
 function observeDocument(callback: () => void): MutationObserver {
   const observer = new MutationObserver(callback);
@@ -168,10 +295,26 @@ function waitFor<T>(
   });
 }
 
-/** Resolves once segments exist and their count has not changed for `stabilityMs`. */
-function waitForStableSegments(ctx: Context, config: TranscriptConfig): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    let lastCount = 0;
+const sameFound = (a: FoundRows | null, b: FoundRows | null) =>
+  a?.panel === b?.panel &&
+  a?.rows.length === b?.rows.length &&
+  a?.rows[0] === b?.rows[0] &&
+  a?.rows[a.rows.length - 1] === b?.rows[b.rows.length - 1];
+
+/**
+ * Resolves with the rows once they exist and have not changed (count, panel, first or
+ * last row) for `stabilityMs`. Any change, including a drop to zero or the panel being
+ * replaced, cancels the pending stability timer. Stability is a heuristic: it shows the
+ * list stopped growing, not that it is complete.
+ */
+function waitForStableRows(
+  ctx: Context,
+  config: TranscriptConfig,
+  find: () => FoundRows | null,
+  track?: () => void,
+): Promise<Element[]> {
+  return new Promise<Element[]>((resolve, reject) => {
+    let last: FoundRows | null = null;
     let stableTimer: ReturnType<typeof setTimeout> | undefined;
 
     const finish = (settle: () => void) => {
@@ -184,11 +327,18 @@ function waitForStableSegments(ctx: Context, config: TranscriptConfig): Promise<
     const run = () => {
       try {
         assertCurrent(ctx);
-        const count = segmentCount();
-        if (count === 0 || count === lastCount) return;
-        lastCount = count;
+        track?.();
+        const found = find();
+        if (sameFound(found, last)) return;
+        last = found;
         clearTimeout(stableTimer);
-        stableTimer = setTimeout(() => finish(resolve), config.stabilityMs);
+        stableTimer = undefined;
+        if (!found) return;
+        stableTimer = setTimeout(() => {
+          const latest = find();
+          if (latest && sameFound(latest, found)) finish(() => resolve(latest.rows));
+          else run();
+        }, config.stabilityMs);
       } catch (error) {
         finish(() => reject(error));
       }
@@ -213,38 +363,63 @@ function injectHidingStyle(): HTMLStyleElement {
   return style;
 }
 
-/**
- * Closes the panel we opened and waits for it to report hidden. Never throws: returns a
- * warning instead, so the caller can always go on to remove the hiding CSS.
- */
-async function closeOurPanel(videoId: string, config: TranscriptConfig): Promise<string | null> {
-  // After navigation the panel may belong to the new video; leave it alone.
-  if (getVideoId() !== videoId) return null;
-
-  const panel = findPanel();
-  if (!panel) return "Could not find the transcript panel to close it.";
-  if (isHidden(panel)) return null;
-
-  const closeButton = panel.querySelector<HTMLElement>(SELECTORS.closeButton);
-  if (!closeButton) return "Could not find the transcript panel's close button.";
-  closeButton.click();
-
-  try {
-    await waitFor(
-      () => isHidden(panel),
-      config.closeTimeoutMs,
-      () => new TranscriptError("TIMEOUT", "Transcript panel did not close."),
-    );
-    return null;
-  } catch {
-    return "The transcript panel did not report hidden after closing; it may still be open.";
+/** Expanded panels of the kind we hide are ours: we verified none was open before clicking. */
+function trackOwnedPanels(ctx: Context, owned: Set<Element>): void {
+  for (const panel of expandedPanels()) {
+    if (panel.matches(TRANSCRIPT_PANEL_SELECTORS) && !isStale(ctx, panel)) owned.add(panel);
   }
+}
+
+/**
+ * Closes the panels we opened (tracked from the moment of the click) and waits for them to
+ * report hidden. Never throws: problems become warnings, so the caller always goes on to
+ * remove the hiding CSS. Panels the user opened are never in `owned`.
+ */
+async function closeOwnedPanels(
+  ctx: Context,
+  owned: Set<Element>,
+  config: TranscriptConfig,
+  warnings: string[],
+): Promise<void> {
+  trackOwnedPanels(ctx, owned);
+
+  // If navigation superseded this run, a late response may still fill the panel we are
+  // abandoning; keep a later extraction from mistaking those rows for its own.
+  if (ctx.generation !== navigation.generation) {
+    for (const panel of owned) navigation.stale.add(panel);
+  }
+
+  const open = Array.from(owned).filter((panel) => panel.isConnected && isExpanded(panel));
+  const closing: Promise<void>[] = [];
+  for (const panel of open) {
+    const closeButton = panel.querySelector<HTMLElement>(SELECTORS.closeButton);
+    if (!closeButton) {
+      warnings.push("Could not find the transcript panel's close button.");
+      continue;
+    }
+    closeButton.click();
+    closing.push(
+      waitFor(
+        () => isHidden(panel) || !panel.isConnected,
+        config.closeTimeoutMs,
+        () => new TranscriptError("TIMEOUT", "Transcript panel did not close."),
+      ).then(
+        () => undefined,
+        () => {
+          warnings.push(
+            "The transcript panel did not report hidden after closing; it may still be open.",
+          );
+        },
+      ),
+    );
+  }
+  await Promise.all(closing);
 }
 
 // ---- Extraction ----------------------------------------------------------------------
 
-function buildResult(videoId: string, root: ParentNode, warnings: string[]): TranscriptExtraction {
-  const { segments, skipped } = parseSegments(root);
+function buildResult(videoId: string, rows: Element[], warnings: string[]): TranscriptExtraction {
+  const { segments, skipped } = parseRows(rows);
   if (segments.length === 0) {
     throw skipped > 0
       ? new TranscriptError("MALFORMED", `All ${skipped} transcript segments were malformed.`)
@@ -254,52 +429,71 @@ function buildResult(videoId: string, root: ParentNode, warnings: string[]): Tra
   return { transcript: { videoId, segments }, warnings };
 }
 
-async function extract(
-  ctx: Context,
-  config: TranscriptConfig,
-): Promise<TranscriptExtraction> {
+type Ready = { kind: "rows"; found: FoundRows } | { kind: "button"; button: HTMLElement };
+
+async function extract(ctx: Context, config: TranscriptConfig): Promise<TranscriptExtraction> {
   assertCurrent(ctx);
   const warnings: string[] = [];
 
-  // Segments already in the DOM (we or the user loaded them earlier): no panel needed.
-  // Segments cannot be tied to a video ID, so we rely on YouTube clearing them on
-  // navigation and on the ID being unchanged since the request.
-  const existing = findPanel();
-  if (existing) {
-    // A panel the user has open may still be loading.
-    if (isExpanded(existing)) await waitForStableSegments(ctx, config);
-    assertCurrent(ctx);
-    return buildResult(ctx.videoId, document, warnings);
-  }
-
-  const button = await waitFor(
-    () => document.querySelector<HTMLElement>(SELECTORS.openButton),
+  // Wait until the destination page owns something we can use: rows it loaded itself
+  // (user-opened or from an earlier run), or its own transcript button. Leftovers of the
+  // previous page never qualify, so we simply keep waiting for YouTube to swap them out.
+  const ready = await waitFor<Ready>(
+    () => {
+      if (!watchContainerReady(ctx)) return false;
+      if (isLiveStream()) {
+        throw new TranscriptError("LIVE_STREAM", "Active livestreams are not supported.");
+      }
+      const found = ownedRowsAnywhere(ctx);
+      if (found) return { kind: "rows", found };
+      const button = ownedButton(ctx);
+      return button ? { kind: "button", button } : false;
+    },
     config.buttonTimeoutMs,
-    () => new TranscriptError("UNAVAILABLE", "No transcript button found for this video."),
+    () =>
+      new TranscriptError(
+        "UNAVAILABLE",
+        "No transcript button found for this video (or the page did not finish loading).",
+      ),
     ctx,
   );
 
-  const openPanel = document.querySelector(
-    `${SELECTORS.anyPanel}[${VISIBILITY_ATTRIBUTE}="${EXPANDED}"]`,
-  );
-  if (openPanel) {
+  if (ready.kind === "rows") {
+    // A panel the user has open may still be loading.
+    const rows = isExpanded(ready.found.panel)
+      ? await waitForStableRows(ctx, config, () => ownedRowsAnywhere(ctx))
+      : ready.found.rows;
+    assertCurrent(ctx);
+    return buildResult(ctx.videoId, rows, warnings);
+  }
+
+  if (expandedPanels().length > 0) {
     throw new TranscriptError(
       "BLOCKED_BY_OTHER_PANEL",
       "Another panel is open; transcript retrieval deferred.",
     );
   }
 
+  const owned = new Set<Element>();
+  const ownedRows = () => {
+    for (const panel of owned) {
+      if (!panel.isConnected) continue;
+      const found = ownedRowsIn(ctx, panel);
+      if (found) return found;
+    }
+    return null;
+  };
+
   const style = injectHidingStyle();
   let result: TranscriptExtraction;
   try {
-    button.click();
-    await waitForStableSegments(ctx, config);
+    ready.button.click();
+    const rows = await waitForStableRows(ctx, config, ownedRows, () => trackOwnedPanels(ctx, owned));
     assertCurrent(ctx);
-    result = buildResult(ctx.videoId, document, warnings);
+    result = buildResult(ctx.videoId, rows, warnings);
   } finally {
     try {
-      const warning = await closeOurPanel(ctx.videoId, config);
-      if (warning) warnings.push(warning);
+      await closeOwnedPanels(ctx, owned, config, warnings);
     } finally {
       style.remove();
     }
@@ -311,44 +505,52 @@ async function extract(
 
 // ---- Public API ----------------------------------------------------------------------
 
-interface ActiveExtraction {
-  videoId: string;
-  controller: AbortController;
-  promise: Promise<TranscriptExtraction>;
+function currentContext(): Context | null {
+  const videoId = getVideoId();
+  if (!videoId) return null;
+  navigation.videoId ??= videoId;
+  return {
+    generation: navigation.generation,
+    videoId,
+    signal: navigation.controller.signal,
+    stale: navigation.stale,
+  };
 }
-
-let active: ActiveExtraction | null = null;
 
 /**
- * Extracts the transcript of the current video. Requests for the video already being
- * extracted share one extraction; a request for a different video cancels the old one and
- * starts only after its cleanup has finished, so two runs never touch the panel at once.
+ * Extracts the transcript of the current video for the current navigation generation.
+ * Callers in the same generation share one extraction. Extractions run strictly one at a
+ * time: a new one starts only after the previous one has finished its cleanup.
  */
-export function getTranscript(config: TranscriptConfig = DEFAULT_CONFIG): Promise<TranscriptExtraction> {
-  const videoId = getVideoId();
-  if (!videoId) {
-    return Promise.reject(new TranscriptError("NOT_WATCH_PAGE", "Not on a video page."));
-  }
-  if (active?.videoId === videoId && !active.controller.signal.aborted) return active.promise;
+export function getTranscript(
+  config: TranscriptConfig = DEFAULT_CONFIG,
+): Promise<TranscriptExtraction> {
+  const ctx = currentContext();
+  if (!ctx) return Promise.reject(new TranscriptError("NOT_WATCH_PAGE", "Not on a video page."));
 
-  const previous = active;
-  previous?.controller.abort();
-  const controller = new AbortController();
-  const promise = (async () => {
-    await previous?.promise.catch(() => undefined);
-    return extract({ videoId, signal: controller.signal }, config);
-  })();
+  const nav = navigation;
+  if (nav.inflight) return nav.inflight;
 
-  const entry: ActiveExtraction = { videoId, controller, promise };
-  active = entry;
+  const run = tail.then(() => extract(ctx, config));
   const clear = () => {
-    if (active === entry) active = null;
+    if (nav.inflight === run) nav.inflight = undefined;
   };
-  promise.then(clear, clear);
-  return promise;
+  nav.inflight = run;
+  tail = run.then(clear, clear);
+  return run;
 }
 
-/** Cancels any extraction in flight; its cleanup still runs. */
-export function cancelTranscript(): void {
-  active?.controller.abort();
+/**
+ * Resolves once no engagement panel is expanded, so a deferred extraction can resume.
+ * Bounded by `deferredTimeoutMs`, and rejects if the navigation generation ends first.
+ */
+export function waitForPanelsClear(config: TranscriptConfig = DEFAULT_CONFIG): Promise<void> {
+  const ctx = currentContext();
+  if (!ctx) return Promise.reject(new TranscriptError("NOT_WATCH_PAGE", "Not on a video page."));
+  return waitFor(
+    () => expandedPanels().length === 0,
+    config.deferredTimeoutMs,
+    () => new TranscriptError("TIMEOUT", "Gave up waiting for the open panel to close."),
+    ctx,
+  ).then(() => undefined);
 }
