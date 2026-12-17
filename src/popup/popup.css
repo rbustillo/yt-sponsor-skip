@@ -39,3 +39,10 @@ dd {
   gap: 8px;
   margin-top: 12px;
 }
+
+ol {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

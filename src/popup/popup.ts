@@ -1,4 +1,9 @@
-import type { ContentRequest, ContentResponse } from "../messages";
+import type {
+  ContentRequest,
+  ContentResponse,
+  TranscriptResponse,
+  TranscriptState,
+} from "../messages";
 
 const manifest = chrome.runtime.getManifest();
 document.getElementById("name")!.textContent = manifest.name;
@@ -23,6 +28,50 @@ function formatTime(seconds: number): string {
   const m = Math.floor((s % 3600) / 60);
   const ss = String(s % 60).padStart(2, "0");
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+const transcriptEls = {
+  status: document.getElementById("transcript-status")!,
+  segments: document.getElementById("transcript-segments")!,
+  range: document.getElementById("transcript-range")!,
+  time: document.getElementById("transcript-time")!,
+  size: document.getElementById("transcript-size")!,
+  message: document.getElementById("transcript-message")!,
+  preview: document.getElementById("transcript-preview")!,
+};
+const extractButton = document.getElementById("extract") as HTMLButtonElement;
+const PREVIEW_SEGMENTS = 5;
+
+function renderTranscript(response: TranscriptResponse | "loading" | null) {
+  const state: TranscriptState | null = response && response !== "loading" && response.ok ? response.state : null;
+  const status = response === "loading" ? "loading" : state ? state.status : "idle";
+  const { segments } = state?.transcript ?? {};
+  const messages = [
+    ...(state?.message ? [state.message] : []),
+    ...(state?.warnings ?? []),
+    ...(response && response !== "loading" && !response.ok ? [ERROR_MESSAGES[response.error]] : []),
+    ...(response === null ? [ERROR_MESSAGES.UNREACHABLE] : []),
+  ];
+
+  extractButton.disabled = response === "loading";
+  transcriptEls.status.textContent = status;
+  transcriptEls.segments.textContent = segments ? String(segments.length) : "-";
+  transcriptEls.range.textContent = segments?.length
+    ? `${formatTime(segments[0].start)} / ${formatTime(segments[segments.length - 1].start)}`
+    : "-";
+  transcriptEls.time.textContent = state?.elapsedMs === undefined ? "-" : `${state.elapsedMs} ms`;
+  transcriptEls.size.textContent = state?.jsonBytes === undefined ? "-" : `${state.jsonBytes} bytes`;
+  transcriptEls.message.hidden = messages.length === 0;
+  transcriptEls.message.textContent = messages.join(" ");
+
+  // textContent only: transcript text is untrusted page content.
+  transcriptEls.preview.replaceChildren(
+    ...(segments ?? []).slice(0, PREVIEW_SEGMENTS).map((segment) => {
+      const li = document.createElement("li");
+      li.textContent = `[${formatTime(segment.start)}] ${segment.text}`;
+      return li;
+    }),
+  );
 }
 
 function render(response: ContentResponse | null) {
@@ -53,7 +102,25 @@ async function send(request: ContentRequest) {
   }
 }
 
+async function requestTranscript(retry: boolean) {
+  renderTranscript("loading");
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id === undefined) return renderTranscript(null);
+    renderTranscript(
+      await chrome.tabs.sendMessage<ContentRequest, TranscriptResponse>(tab.id, {
+        type: "GET_TRANSCRIPT",
+        retry,
+      }),
+    );
+  } catch {
+    renderTranscript(null);
+  }
+}
+
 document.getElementById("refresh")!.addEventListener("click", () => send({ type: "GET_VIDEO_STATE" }));
+extractButton.addEventListener("click", () => requestTranscript(true));
 skipButton.addEventListener("click", () => send({ type: "SEEK_FORWARD", seconds: 30 }));
 
 send({ type: "GET_VIDEO_STATE" });
+requestTranscript(false);

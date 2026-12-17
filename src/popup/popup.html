@@ -22,6 +22,25 @@
       <button id="refresh" type="button">Refresh</button>
       <button id="skip" type="button">Skip +30s</button>
     </div>
+
+    <h2>Transcript</h2>
+    <dl id="transcript">
+      <dt>Status</dt>
+      <dd id="transcript-status"></dd>
+      <dt>Segments</dt>
+      <dd id="transcript-segments"></dd>
+      <dt>First / last</dt>
+      <dd id="transcript-range"></dd>
+      <dt>Extraction time</dt>
+      <dd id="transcript-time"></dd>
+      <dt>JSON size</dt>
+      <dd id="transcript-size"></dd>
+    </dl>
+    <p id="transcript-message" hidden></p>
+    <ol id="transcript-preview"></ol>
+    <div class="actions">
+      <button id="extract" type="button">Extract Transcript</button>
+    </div>
     <script type="module" src="./popup.ts"></script>
   </body>
 </html>
