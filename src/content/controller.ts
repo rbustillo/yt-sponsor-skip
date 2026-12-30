@@ -72,13 +72,14 @@ export function createController(deps: ControllerDeps) {
     const elapsedMs = () => Math.round(performance.now() - startedAt);
 
     deps.getTranscript().then(
-      ({ transcript, warnings }) => {
+      ({ transcript, warnings, incomplete }) => {
         settle(generation, () =>
           transcript.videoId === deps.getVideoId()
             ? make({
                 status: "success",
                 transcript,
                 warnings,
+                incomplete,
                 elapsedMs: elapsedMs(),
                 jsonBytes: new TextEncoder().encode(JSON.stringify(transcript)).length,
               })

@@ -82,6 +82,8 @@ export class TranscriptError extends Error {
 export interface TranscriptExtraction {
   transcript: Transcript;
   warnings: string[];
+  /** Some segments were dropped as malformed, so the transcript has gaps. */
+  incomplete: boolean;
 }
 
 /** Parses "MM:SS" or "H:MM:SS" into seconds. Returns null if malformed. */
@@ -426,7 +428,7 @@ function buildResult(videoId: string, rows: Element[], warnings: string[]): Tran
       : new TranscriptError("EMPTY", "The transcript has no segments.");
   }
   if (skipped > 0) warnings.push(`Skipped ${skipped} malformed transcript segments.`);
-  return { transcript: { videoId, segments }, warnings };
+  return { transcript: { videoId, segments }, warnings, incomplete: skipped > 0 };
 }
 
 type Ready = { kind: "rows"; found: FoundRows } | { kind: "button"; button: HTMLElement };

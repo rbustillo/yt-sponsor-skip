@@ -16,6 +16,7 @@ function deferred<T>() {
 const extraction = (videoId: string, text = "hi"): TranscriptExtraction => ({
   transcript: { videoId, segments: [{ start: 1, text }] } satisfies Transcript,
   warnings: [],
+  incomplete: false,
 });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));

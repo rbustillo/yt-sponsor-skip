@@ -5,6 +5,9 @@ import type {
   TranscriptResponse,
   TranscriptState,
 } from "../messages";
+import { initAnalysis } from "./analysis";
+import { initSettings } from "./settings";
+import { initAutoSkip } from "./skip";
 import { shouldAccept } from "./sync";
 
 const manifest = chrome.runtime.getManifest();
@@ -44,6 +47,9 @@ const transcriptEls = {
 const extractButton = document.getElementById("extract") as HTMLButtonElement;
 const PREVIEW_SEGMENTS = 5;
 
+const analysis = initAnalysis();
+const autoSkip = initAutoSkip();
+
 // The state currently shown, used to reject replies that belong to an older navigation.
 let shown: TranscriptState | null = null;
 
@@ -56,6 +62,7 @@ function renderTranscript(response: TranscriptResponse | null) {
   }
 
   const state = shown;
+  analysis.setTranscript(state);
   const { segments } = state?.transcript ?? {};
   const messages = [
     ...(state?.message ? [state.message] : []),
@@ -134,11 +141,14 @@ async function requestTranscript(type: "GET_TRANSCRIPT" | "EXTRACT_TRANSCRIPT") 
 // The content script extracts on its own; while the popup is open it just tells us when
 // something changed, and we fetch a fresh snapshot.
 chrome.runtime.onMessage.addListener((message: PopupNotification, sender) => {
-  if (message?.type !== "TRANSCRIPT_CHANGED") return;
+  const types = ["TRANSCRIPT_CHANGED", "ANALYSIS_CHANGED", "SKIP_STATS_CHANGED"];
+  if (!types.includes(message?.type)) return;
   void activeTabId().then((tabId) => {
     if (sender.tab?.id !== tabId) return;
     send({ type: "GET_VIDEO_STATE" });
     requestTranscript("GET_TRANSCRIPT");
+    analysis.refresh();
+    autoSkip.refresh();
   });
 });
 
@@ -148,3 +158,6 @@ skipButton.addEventListener("click", () => send({ type: "SEEK_FORWARD", seconds:
 
 send({ type: "GET_VIDEO_STATE" });
 requestTranscript("GET_TRANSCRIPT");
+analysis.refresh();
+autoSkip.refresh();
+void initSettings((info) => analysis.setSettings(info));

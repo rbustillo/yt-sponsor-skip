@@ -17,3 +17,9 @@ export function isLiveStream(): boolean {
   const video = player?.querySelector<HTMLVideoElement>("video.html5-main-video");
   return video?.duration === Infinity;
 }
+
+/** True while YouTube is playing an advertisement in the player. */
+export function isAdPlaying(): boolean {
+  const player = document.querySelector("#movie_player");
+  return player?.classList.contains("ad-showing") === true || player?.classList.contains("ad-interrupting") === true;
+}

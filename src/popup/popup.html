@@ -41,6 +41,89 @@
     <div class="actions">
       <button id="extract" type="button">Extract Transcript</button>
     </div>
+
+    <h2>Auto-skip</h2>
+    <label>
+      <input id="auto-skip" type="checkbox" />
+      Auto-skip sponsorships
+    </label>
+    <p>
+      Skips analyzed sponsorships during playback. Analysis still starts only when you click
+      Analyze.
+    </p>
+    <dl id="skip-stats">
+      <dt>Sponsorships skipped</dt>
+      <dd id="skip-count">-</dd>
+      <dt>Time saved</dt>
+      <dd id="skip-saved">-</dd>
+    </dl>
+
+    <h2>Sponsorship analysis</h2>
+    <p id="analysis-disclosure">
+      Clicking Analyze sends this video's transcript to Google's Gemini API using your API key.
+      This may incur API usage charges.
+    </p>
+    <dl id="analysis">
+      <dt>Status</dt>
+      <dd id="analysis-status"></dd>
+      <dt>Model</dt>
+      <dd id="analysis-model"></dd>
+      <dt>API time</dt>
+      <dd id="analysis-time"></dd>
+      <dt>Tokens (in / out / thinking)</dt>
+      <dd id="analysis-tokens"></dd>
+      <dt>Sponsorships</dt>
+      <dd id="analysis-count"></dd>
+      <dt>Potential time saved</dt>
+      <dd id="analysis-saved"></dd>
+    </dl>
+    <p id="analysis-message" hidden></p>
+    <ol id="analysis-segments"></ol>
+    <details id="analysis-debug" hidden>
+      <summary>Debug: prompt, transcript sent, raw Gemini reply (development build)</summary>
+      <p id="debug-note" hidden></p>
+      <p>Prompt version: <span id="debug-version"></span></p>
+      <h3>Raw Gemini response (unparsed)</h3>
+      <pre id="debug-raw"></pre>
+      <h3>User message sent (serialized transcript)</h3>
+      <pre id="debug-user"></pre>
+      <h3>System prompt</h3>
+      <pre id="debug-system"></pre>
+    </details>
+    <details id="analysis-diagnostics" hidden>
+      <summary>Candidates and validation outcome (development build)</summary>
+      <ol id="analysis-rejections"></ol>
+    </details>
+    <div class="actions">
+      <button id="analyze" type="button" disabled>Analyze Transcript</button>
+    </div>
+
+    <h2>Gemini settings</h2>
+    <p>
+      Get a key at
+      <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer"
+        >Google AI Studio</a
+      >.
+    </p>
+    <form id="settings" autocomplete="off">
+      <label>API key <input id="api-key" type="password" autocomplete="off" /></label>
+      <label>Model ID <input id="model" type="text" /></label>
+      <label>
+        <input id="persist-key" type="checkbox" />
+        Remember key after the browser closes
+      </label>
+      <p>
+        Off: the key is kept in memory only and forgotten when the browser closes. On: it is
+        saved unencrypted in this browser profile. Either way it is readable only by this
+        extension's own pages, never by YouTube.
+      </p>
+      <div class="actions">
+        <button id="save-settings" type="submit">Save</button>
+        <button id="remove-key" type="button">Remove key</button>
+        <button id="test-connection" type="button">Test connection</button>
+      </div>
+    </form>
+    <p id="settings-status"></p>
     <script type="module" src="./popup.ts"></script>
   </body>
 </html>

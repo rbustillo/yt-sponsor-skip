@@ -46,3 +46,16 @@ ol {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
+label {
+  display: block;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+input[type="password"],
+input[type="text"] {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
